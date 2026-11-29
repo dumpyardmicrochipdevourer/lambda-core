@@ -8,6 +8,7 @@ import com.microchip.lambda_core.service.UserFileService;
 import com.microchip.lambda_core.service.exceptions.QuotaExceededException;
 import com.microchip.lambda_core.service.exceptions.UploadOffsetMismatchException;
 import com.microchip.lambda_core.service.exceptions.UserFileNotFoundException;
+import com.microchip.lambda_core.service.exceptions.UserStorageDisabledException;
 import com.microchip.lambda_core.storage.FileTooLargeException;
 import com.microchip.lambda_core.storage.StorageFullException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -40,19 +41,23 @@ public class UserFileController {
     static final String UPLOAD_OFFSET = "Upload-Offset";
 
     private final UserFileService fileService;
+    private final UserStorageGate gate;
 
-    public UserFileController(UserFileService fileService) {
+    public UserFileController(UserFileService fileService, UserStorageGate gate) {
         this.fileService = fileService;
+        this.gate = gate;
     }
 
     @GetMapping
     public StorageView list(@AuthenticationPrincipal Jwt jwt) {
+        gate.requireEnabled();
         return fileService.list(owner(jwt), username(jwt));
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public UserFileView start(@AuthenticationPrincipal Jwt jwt, @RequestBody StartUploadRequest request) {
+        gate.requireEnabled();
         if (request.size() == null) {
             throw new IllegalArgumentException("size обязателен");
         }
@@ -65,6 +70,7 @@ public class UserFileController {
             @PathVariable UUID id,
             @RequestHeader(value = UPLOAD_OFFSET, defaultValue = "0") long offset,
             HttpServletRequest request) throws IOException {
+        gate.requireEnabled();
         return fileService.append(owner(jwt), id, offset, request.getInputStream());
     }
 
@@ -73,6 +79,7 @@ public class UserFileController {
             @AuthenticationPrincipal Jwt jwt,
             @PathVariable UUID id,
             @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
+        gate.requireEnabled();
         UserFileResource file = fileService.get(owner(jwt), id);
         return Downloads.region(file.path(), file.name(), file.contentType(), file.sizeBytes(), range);
     }
@@ -80,6 +87,7 @@ public class UserFileController {
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        gate.requireEnabled();
         fileService.delete(owner(jwt), id);
     }
 
@@ -100,6 +108,11 @@ public class UserFileController {
     @ExceptionHandler({QuotaExceededException.class, StorageFullException.class})
     ProblemDetail handleQuota(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.INSUFFICIENT_STORAGE, e.getMessage());
+    }
+
+    @ExceptionHandler(UserStorageDisabledException.class)
+    ProblemDetail handleDisabled(UserStorageDisabledException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
     }
 
     @ExceptionHandler(UploadOffsetMismatchException.class)

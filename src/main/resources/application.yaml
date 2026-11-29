@@ -37,6 +37,8 @@ lambda.storage:
   share-total-bytes: ${LAMBDA_SHARE_TOTAL_BYTES:5368709120}
   # uploads stop when the disk has less than this left, 1gb
   min-free-bytes: ${LAMBDA_MIN_FREE_BYTES:1073741824}
+  # maintenance switch for /api/files; false returns 503 on every personal-storage call
+  user-files-enabled: ${LAMBDA_USER_FILES_ENABLED:true}
 
 logging.level:
   com.microchip.lambda_core: INFO
