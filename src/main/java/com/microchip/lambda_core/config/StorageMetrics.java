@@ -31,6 +31,7 @@ public class StorageMetrics implements MeterBinder {
     @Override
     public void bindTo(MeterRegistry registry) {
         Gauge.builder("lambda.share.used", budget, StorageBudget::shareUsed).baseUnit("bytes").register(registry);
+        Gauge.builder("lambda.share.reserved", budget, StorageBudget::shareReserved).baseUnit("bytes").register(registry);
         Gauge.builder("lambda.share.limit", budget, StorageBudget::shareLimit).baseUnit("bytes").register(registry);
         Gauge.builder("lambda.disk.free", budget, StorageBudget::diskFree).baseUnit("bytes").register(registry);
         Gauge.builder("lambda.disk.floor", budget, StorageBudget::minFree).baseUnit("bytes").register(registry);

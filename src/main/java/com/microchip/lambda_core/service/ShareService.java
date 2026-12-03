@@ -10,11 +10,13 @@ import com.microchip.lambda_core.service.exceptions.ShareFileNotFoundException;
 import com.microchip.lambda_core.service.exceptions.ShareNotFoundException;
 import com.microchip.lambda_core.service.util.FileNames;
 import com.microchip.lambda_core.service.util.ShareCodeGenerator;
+import com.microchip.lambda_core.storage.FileTooLargeException;
 import com.microchip.lambda_core.storage.ShareStorage;
+import com.microchip.lambda_core.storage.StorageBudget;
+import com.microchip.lambda_core.storage.StorageProperties;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -26,21 +28,28 @@ import org.springframework.stereotype.Service;
 public class ShareService {
 
     private static final int CODE_ATTEMPTS = 10;
+    private static final Duration UPLOAD_TIMEOUT = Duration.ofMinutes(15);
 
     private final ShareRepository shareRepository;
     private final ShareFileRepository shareFileRepository;
     private final ShareStorage storage;
     private final ShareCodeGenerator codeGenerator;
+    private final StorageBudget budget;
+    private final long maxFileBytes;
 
     public ShareService(
             ShareRepository shareRepository,
             ShareFileRepository shareFileRepository,
             ShareStorage storage,
-            ShareCodeGenerator codeGenerator) {
+            ShareCodeGenerator codeGenerator,
+            StorageBudget budget,
+            StorageProperties properties) {
         this.shareRepository = shareRepository;
         this.shareFileRepository = shareFileRepository;
         this.storage = storage;
         this.codeGenerator = codeGenerator;
+        this.budget = budget;
+        this.maxFileBytes = properties.maxFileBytes();
     }
 
     public Share createCode(Duration ttl) {
@@ -54,25 +63,48 @@ public class ShareService {
         throw new IllegalStateException("не удалось подобрать свободный код обмена");
     }
 
-    public ShareFile uploadFile(String code, String name, String contentType, InputStream body) {
+    public ShareFile uploadFile(String code, String name, String contentType, String client,
+            long contentLength, InputStream body) throws IOException {
         String clean = FileNames.validate(name);
         Share share = liveShare(code);
-
-        ShareFile file = shareFileRepository.saveAndFlush(new ShareFile(share.getId(), clean, 0, contentType));
-
-        long written;
-        try {
-            written = storage.write(share.getId(), file.getId(), body);
-        } catch (IOException e) {
-            shareFileRepository.delete(file);
-            throw new UncheckedIOException(e);
-        } catch (RuntimeException e) {
-            shareFileRepository.delete(file);
-            throw e;
+        if (contentLength > maxFileBytes) {
+            throw new FileTooLargeException(maxFileBytes);
         }
-
-        file.markComplete(written);
-        return shareFileRepository.save(file);
+        long reservation = contentLength >= 0 ? contentLength : Math.min(maxFileBytes, budget.shareLimit());
+        UUID shareId = share.getId();
+        budget.reserveShare(shareId, code, share.getExpiresAt(), client, reservation);
+        long stored = 0;
+        ShareFile file = null;
+        try {
+            file = shareFileRepository.saveAndFlush(new ShareFile(shareId, clean, 0, contentType));
+            Instant deadline = Instant.now().plus(UPLOAD_TIMEOUT);
+            if (share.getExpiresAt().isBefore(deadline)) {
+                deadline = share.getExpiresAt();
+            }
+            long written = storage.write(shareId, file.getId(), body, reservation, deadline);
+            if (contentLength >= 0 && written != contentLength) {
+                throw new IllegalArgumentException("размер файла не совпадает с Content-Length");
+            }
+            file.markComplete(written);
+            ShareFile saved = shareFileRepository.saveAndFlush(file);
+            stored = written;
+            return saved;
+        } catch (IOException | RuntimeException e) {
+            if (file != null) {
+                // Keep the reservation until the expired exchange is cleaned if deleting the file fails.
+                stored = reservation;
+                try {
+                    storage.deleteFile(shareId, file.getId());
+                    stored = 0;
+                    shareFileRepository.delete(file);
+                } catch (IOException | RuntimeException cleanup) {
+                    e.addSuppressed(cleanup);
+                }
+            }
+            throw e;
+        } finally {
+            budget.finishShare(shareId, client, reservation, stored);
+        }
     }
 
     public Share get(String code) {

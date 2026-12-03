@@ -6,11 +6,12 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
@@ -28,32 +29,31 @@ public class ShareStorage {
     private static final long DISK_CHECK_EVERY = 4L * 1024 * 1024;
 
     private final Path root;
-    private final long maxFileBytes;
     private final StorageBudget budget;
 
     private final Counter uploaded;
 
     public ShareStorage(StorageProperties properties, StorageBudget budget, MeterRegistry registry) {
         this.root = Path.of(properties.root()).resolve("share");
-        this.maxFileBytes = properties.maxFileBytes();
         this.budget = budget;
         this.uploaded = Counter.builder("lambda.uploaded").baseUnit("bytes").tag("kind", "share").register(registry);
     }
 
-    public long write(UUID shareId, UUID fileId, InputStream body) throws IOException {
+    public long write(UUID shareId, UUID fileId, InputStream body, long limit, Instant deadline) throws IOException {
         Path target = locate(shareId, fileId);
         Files.createDirectories(target.getParent());
         long total = 0;
         try (OutputStream out = Files.newOutputStream(
-                target, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                target, StandardOpenOption.CREATE_NEW)) {
             byte[] buffer = new byte[BUFFER_SIZE];
             int read;
             while ((read = body.read(buffer)) != -1) {
-                // checked before writing if file over limit
-                if (total + read > maxFileBytes) {
-                    throw new FileTooLargeException(maxFileBytes);
+                if (!deadline.isAfter(Instant.now())) {
+                    throw new InterruptedIOException("время загрузки истекло");
                 }
-                budget.takeShare(read);
+                if (read > limit - total) {
+                    throw new FileTooLargeException(limit);
+                }
                 total += read;
                 if (total / DISK_CHECK_EVERY != (total - read) / DISK_CHECK_EVERY) {
                     budget.requireDiskRoom(0);
@@ -61,12 +61,15 @@ public class ShareStorage {
                 out.write(buffer, 0, read);
                 uploaded.increment(read);
             }
+            if (!deadline.isAfter(Instant.now())) {
+                throw new InterruptedIOException("время загрузки истекло");
+            }
             return total;
-        } catch (IOException | RuntimeException e) {
-            Files.deleteIfExists(target);
-            budget.giveBackShare(total);
-            throw e;
         }
+    }
+
+    public void deleteFile(UUID shareId, UUID fileId) throws IOException {
+        Files.deleteIfExists(locate(shareId, fileId));
     }
 
     public Path locate(UUID shareId, UUID fileId) {
@@ -89,21 +92,13 @@ public class ShareStorage {
 
     public void deleteShareDir(UUID shareId) throws IOException {
         Path dir = root.resolve(shareId.toString());
-        if (!Files.exists(dir)) {
-            return;
-        }
-        budget.giveBackShare(StorageBudget.sizeOf(dir));
-        // TwT
-        try (var paths = Files.walk(dir)) {
-            // Files.delete only works on empty dirs, so children must
-            // go before their parent (reverse order gives exactly that).
-            paths.sorted(Comparator.reverseOrder()).forEach(p -> {
-                try {
-                    Files.delete(p);
-                } catch (IOException e) {
-                    throw new UncheckedIOException(e);
+        if (Files.exists(dir)) {
+            try (var paths = Files.walk(dir)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                    Files.deleteIfExists(path);
                 }
-            });
+            }
         }
+        budget.forgetShare(shareId);
     }
 }

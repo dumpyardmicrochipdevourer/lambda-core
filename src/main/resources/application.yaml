@@ -29,12 +29,12 @@ lambda.auth:
 
 lambda.storage:
   root: ${LAMBDA_STORAGE_ROOT:./data}
-  # 2gb
+  # 2 GiB per exchange
   max-file-bytes: ${LAMBDA_MAX_FILE_BYTES:2147483648}
-  # 2.5gb, the same for everyone
-  quota-default-bytes: ${LAMBDA_QUOTA_DEFAULT_BYTES:2684354560}
-  # everything in the swap together, 5gb
-  share-total-bytes: ${LAMBDA_SHARE_TOTAL_BYTES:5368709120}
+  # 5 GB per account
+  quota-default-bytes: ${LAMBDA_QUOTA_DEFAULT_BYTES:5000000000}
+  # 20 GB across all exchanges, including in-flight uploads
+  share-total-bytes: ${LAMBDA_SHARE_TOTAL_BYTES:20000000000}
   # uploads stop when the disk has less than this left, 1gb
   min-free-bytes: ${LAMBDA_MIN_FREE_BYTES:1073741824}
   # maintenance switch for /api/files; false returns 503 on every personal-storage call

@@ -10,11 +10,13 @@ import com.microchip.lambda_core.domain.dto.ShareView;
 import com.microchip.lambda_core.service.ShareService;
 import com.microchip.lambda_core.service.exceptions.ShareFileNotFoundException;
 import com.microchip.lambda_core.service.exceptions.ShareNotFoundException;
+import com.microchip.lambda_core.service.exceptions.TooManyRequestsException;
 import com.microchip.lambda_core.storage.FileTooLargeException;
-import com.microchip.lambda_core.storage.StorageBudget;
 import com.microchip.lambda_core.storage.StorageFullException;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -46,19 +48,21 @@ public class ShareController {
     private static final Set<Long> ALLOWED_TTL_SECONDS = Set.of(900L, 3600L, 86400L);
 
     private final ShareService shareService;
-    private final StorageBudget budget;
+    private final ShareRateLimit rateLimit;
 
-    public ShareController(ShareService shareService, StorageBudget budget) {
+    public ShareController(ShareService shareService, ShareRateLimit rateLimit) {
         this.shareService = shareService;
-        this.budget = budget;
+        this.rateLimit = rateLimit;
     }
 
     @PostMapping
-    public ShareView createCode(@RequestBody CreateShareRequest request) {
+    public ShareView createCode(@RequestBody CreateShareRequest request, HttpServletRequest http) {
         if (!ALLOWED_TTL_SECONDS.contains(request.ttlSeconds())) {
             throw new IllegalArgumentException("ttlSeconds должен быть одним из " + ALLOWED_TTL_SECONDS);
         }
+        rateLimit.create(sender(http));
         Share share = shareService.createCode(Duration.ofSeconds(request.ttlSeconds()));
+        http.getSession();
         return new ShareView(share.getCode(), share.getExpiresAt());
     }
 
@@ -69,9 +73,19 @@ public class ShareController {
             @PathVariable String name,
             @RequestHeader(value = HttpHeaders.CONTENT_TYPE, required = false) String contentType,
             HttpServletRequest request) throws IOException {
-        budget.requireShareRoom(Math.max(0, request.getContentLengthLong()));
-        ShareFile file = shareService.uploadFile(code, name, contentType, request.getInputStream());
+        String address = sender(request);
+        rateLimit.upload(address);
+        HttpSession session = request.getSession(false);
+        String client = session == null ? "ip:" + address : "session:" + session.getId();
+        ShareFile file = shareService.uploadFile(
+                code, name, contentType, client, request.getContentLengthLong(), request.getInputStream());
         return new ShareFileView(file.getId(), file.getName(), file.getSizeBytes());
+    }
+
+    // core is only reachable through the web gateway, which sets X-Real-IP
+    private static String sender(HttpServletRequest request) {
+        String real = request.getHeader("X-Real-IP");
+        return real != null && !real.isBlank() ? real : request.getRemoteAddr();
     }
 
     @GetMapping("/{code}")
@@ -137,5 +151,15 @@ public class ShareController {
     @ExceptionHandler(FileTooLargeException.class)
     ProblemDetail handleTooLarge(FileTooLargeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.PAYLOAD_TOO_LARGE, e.getMessage());
+    }
+
+    @ExceptionHandler(TooManyRequestsException.class)
+    ProblemDetail handleTooMany(TooManyRequestsException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, e.getMessage());
+    }
+
+    @ExceptionHandler(InterruptedIOException.class)
+    ProblemDetail handleTimeout(InterruptedIOException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.REQUEST_TIMEOUT, "время загрузки истекло");
     }
 }

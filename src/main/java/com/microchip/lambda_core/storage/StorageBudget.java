@@ -1,10 +1,15 @@
 package com.microchip.lambda_core.storage;
 
+import com.microchip.lambda_core.service.exceptions.ShareNotFoundException;
+import com.microchip.lambda_core.service.exceptions.TooManyRequestsException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.concurrent.atomic.AtomicLong;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 import org.springframework.stereotype.Component;
 
 // Two limits no upload may cross: the swap as a whole has a ceiling, and the disk
@@ -15,36 +20,76 @@ public class StorageBudget {
     private final Path root;
     private final long shareLimit;
     private final long minFree;
-    private final AtomicLong shareUsed = new AtomicLong();
+    private final long exchangeLimit;
+    private final Map<String, Long> exchangeBytes = new HashMap<>();
+    private final Map<UUID, Integer> activeExchanges = new HashMap<>();
+    private final Map<String, Integer> activeClients = new HashMap<>();
+    private long shareUsed;
+    private long reserved;
+    private int activeUploads;
 
     public StorageBudget(StorageProperties properties) {
         this.root = Path.of(properties.root());
         this.shareLimit = properties.shareTotalBytes();
         this.minFree = properties.minFreeBytes();
+        this.exchangeLimit = properties.maxFileBytes();
         try {
-            Files.createDirectories(root);
-            shareUsed.set(sizeOf(root.resolve("share")));
+            Path shares = Files.createDirectories(root.resolve("share"));
+            try (var entries = Files.list(shares)) {
+                for (Path entry : entries.toList()) {
+                    long bytes = sizeOf(entry);
+                    if (bytes > 0) {
+                        exchangeBytes.put(entry.getFileName().toString(), bytes);
+                    }
+                    shareUsed += bytes;
+                }
+            }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
     }
 
-    public void takeShare(long bytes) {
-        if (shareUsed.addAndGet(bytes) > shareLimit) {
-            shareUsed.addAndGet(-bytes);
+    public synchronized void reserveShare(UUID shareId, String code, Instant expiresAt, String client, long bytes) {
+        if (!expiresAt.isAfter(Instant.now())) {
+            throw new ShareNotFoundException(code);
+        }
+        if (activeUploads >= 8 || activeClients.getOrDefault(client, 0) >= 2) {
+            throw new TooManyRequestsException();
+        }
+        String key = shareId.toString();
+        if (bytes > exchangeLimit - exchangeBytes.getOrDefault(key, 0L)
+                || bytes > shareLimit - shareUsed - reserved) {
             throw new StorageFullException();
         }
+        requireDiskRoom(reserved + bytes);
+        reserved += bytes;
+        exchangeBytes.merge(key, bytes, Long::sum);
+        activeUploads++;
+        activeClients.merge(client, 1, Integer::sum);
+        activeExchanges.merge(shareId, 1, Integer::sum);
     }
 
-    public void giveBackShare(long bytes) {
-        shareUsed.addAndGet(-bytes);
+    public synchronized void finishShare(UUID shareId, String client, long reservation, long stored) {
+        reserved -= reservation;
+        shareUsed += stored;
+        exchangeBytes.computeIfPresent(shareId.toString(), (key, bytes) -> {
+            long remaining = bytes - reservation + stored;
+            return remaining == 0 ? null : remaining;
+        });
+        activeUploads--;
+        activeClients.computeIfPresent(client, (key, count) -> count == 1 ? null : count - 1);
+        activeExchanges.computeIfPresent(shareId, (key, count) -> count == 1 ? null : count - 1);
     }
 
-    public void requireShareRoom(long bytes) {
-        if (shareUsed.get() + bytes > shareLimit) {
-            throw new StorageFullException();
+    public synchronized boolean hasActiveUpload(UUID shareId) {
+        return activeExchanges.containsKey(shareId);
+    }
+
+    public synchronized void forgetShare(UUID shareId) {
+        Long bytes = exchangeBytes.remove(shareId.toString());
+        if (bytes != null) {
+            shareUsed -= bytes;
         }
-        requireDiskRoom(bytes);
     }
 
     public void requireDiskRoom(long bytes) {
@@ -53,7 +98,8 @@ public class StorageBudget {
         }
     }
 
-    public long shareUsed() { return shareUsed.get(); }
+    public synchronized long shareUsed() { return shareUsed; }
+    public synchronized long shareReserved() { return reserved; }
     public long shareLimit() { return shareLimit; }
     public long minFree() { return minFree; }
 

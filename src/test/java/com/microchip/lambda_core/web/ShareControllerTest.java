@@ -10,9 +10,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.jayway.jsonpath.JsonPath;
 import com.microchip.lambda_core.IntegrationTest;
 import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -62,6 +64,22 @@ class ShareControllerTest extends IntegrationTest {
         String code = create(3600);
         mvc.perform(put("/api/share/" + code + "/files/big.bin").content(new byte[501]))
                 .andExpect(status().isPayloadTooLarge());
+    }
+
+    @Test
+    void guestAndSignedInUploadsShareTheSameExchangeBudget() throws Exception {
+        String code = create(3600);
+        mvc.perform(put("/api/share/" + code + "/files/guest.bin").content(new byte[300]))
+                .andExpect(status().isCreated());
+
+        mvc.perform(put("/api/share/" + code + "/files/user.bin")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(UUID.randomUUID(), "anna", "USER"))
+                        .content(new byte[201]))
+                .andExpect(status().isInsufficientStorage());
+
+        mvc.perform(get("/api/share/" + code))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.files.length()").value(1));
     }
 
     @Test
