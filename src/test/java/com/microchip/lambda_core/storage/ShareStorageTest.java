@@ -1,11 +1,13 @@
 package com.microchip.lambda_core.storage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.microchip.lambda_core.service.exceptions.TooManyRequestsException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,6 +50,21 @@ class ShareStorageTest {
     }
 
     @Test
+    void oldLocalFileCanStillBeReadByByteRange() throws IOException {
+        StorageBudget budget = budget(1000, 0);
+        ShareStorage storage = new ShareStorage(properties(1000, 0), budget, new SimpleMeterRegistry());
+        UUID share = UUID.randomUUID();
+        UUID file = UUID.randomUUID();
+        Files.createDirectories(storage.locate(share, file).getParent());
+        Files.write(storage.locate(share, file), new byte[] {1, 2, 3, 4});
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        storage.copy(share, file, 1, 2, out);
+
+        assertArrayEquals(new byte[] {2, 3}, out.toByteArray());
+    }
+
+    @Test
     void nothingIsAcceptedBelowTheFreeSpaceFloor() {
         StorageBudget budget = budget(1000, Long.MAX_VALUE);
 
@@ -58,7 +75,7 @@ class ShareStorageTest {
 
     @Test
     void inFlightBytesCountAgainstTheExchangeAndGlobalBudget() {
-        StorageBudget budget = new StorageBudget(new StorageProperties(root.toString(), 700, 10_000, 1000, 0));
+        StorageBudget budget = new StorageBudget(new StorageProperties(root.toString(), 700, 1000, 0));
         UUID share = UUID.randomUUID();
         UUID other = UUID.randomUUID();
         Instant expires = Instant.now().plusSeconds(60);
@@ -104,7 +121,7 @@ class ShareStorageTest {
     }
 
     private StorageProperties properties(long shareTotal, long minFree) {
-        return new StorageProperties(root.toString(), 10_000, 10_000, shareTotal, minFree);
+        return new StorageProperties(root.toString(), 10_000, shareTotal, minFree);
     }
 
     private static ByteArrayInputStream body(int size) {

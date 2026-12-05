@@ -131,10 +131,14 @@ public class ShareService {
                 .orElseThrow(() -> new ShareFileNotFoundException(fileId));
 
         return new ShareFileResource(
-                storage.locate(share.getId(), file.getId()),
+                share.getId(), file.getId(),
                 file.getName(),
                 file.getContentType(),
                 file.getSizeBytes());
+    }
+
+    public void copyFile(ShareFileResource file, long start, long length, OutputStream out) throws IOException {
+        storage.copy(file.shareId(), file.fileId(), start, length, out);
     }
 
     private Share liveShare(String code) {

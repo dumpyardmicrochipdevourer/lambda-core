@@ -22,11 +22,12 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.core.io.support.ResourceRegion;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpRange;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -98,12 +99,41 @@ public class ShareController {
     }
 
     @GetMapping("/{code}/files/{fileId}")
-    public ResponseEntity<ResourceRegion> download(
+    public ResponseEntity<StreamingResponseBody> download(
             @PathVariable String code,
             @PathVariable UUID fileId,
             @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader) {
         ShareFileResource file = shareService.getFile(code, fileId);
-        return Downloads.region(file.path(), file.name(), file.contentType(), file.sizeBytes(), rangeHeader);
+        long start = 0;
+        long end = file.sizeBytes() - 1;
+        var response = ResponseEntity.ok();
+        if (rangeHeader != null) {
+            try {
+                var range = HttpRange.parseRanges(rangeHeader).getFirst();
+                start = range.getRangeStart(file.sizeBytes());
+                end = range.getRangeEnd(file.sizeBytes());
+                if (start > end || start >= file.sizeBytes()) {
+                    throw new IllegalArgumentException("invalid byte range");
+                }
+                response = ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + file.sizeBytes());
+            } catch (IllegalArgumentException | java.util.NoSuchElementException e) {
+                return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes */" + file.sizeBytes()).build();
+            }
+        }
+        long offset = start;
+        long length = end - start + 1;
+        String type = file.contentType() != null ? file.contentType() : MediaType.APPLICATION_OCTET_STREAM_VALUE;
+        String disposition = ContentDisposition.attachment().filename(file.name(), StandardCharsets.UTF_8)
+                .build().toString();
+        return response
+                .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                .header(HttpHeaders.CONTENT_TYPE, type)
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                .header("X-Content-Type-Options", "nosniff")
+                .contentLength(length)
+                .body(out -> shareService.copyFile(file, offset, length, out));
     }
 
     // (╥﹏╥) (╥﹏╥) (╥﹏╥) (╥﹏╥) (╥﹏╥)

@@ -1,6 +1,7 @@
 package com.microchip.lambda_core.web;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -39,7 +40,8 @@ class ShareControllerTest extends IntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         String fileId = JsonPath.read(manifest, "$.files[0].id");
 
-        mvc.perform(get("/api/share/" + code + "/files/" + fileId))
+        var download = mvc.perform(get("/api/share/" + code + "/files/" + fileId)).andReturn();
+        mvc.perform(asyncDispatch(download))
                 .andExpect(status().isOk())
                 .andExpect(content().bytes(note));
     }

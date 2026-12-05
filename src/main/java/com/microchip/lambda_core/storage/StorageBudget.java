@@ -9,7 +9,9 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 // Two limits no upload may cross: the swap as a whole has a ceiling, and the disk
@@ -21,6 +23,7 @@ public class StorageBudget {
     private final long shareLimit;
     private final long minFree;
     private final long exchangeLimit;
+    private final boolean remote;
     private final Map<String, Long> exchangeBytes = new HashMap<>();
     private final Map<UUID, Integer> activeExchanges = new HashMap<>();
     private final Map<String, Integer> activeClients = new HashMap<>();
@@ -29,10 +32,16 @@ public class StorageBudget {
     private int activeUploads;
 
     public StorageBudget(StorageProperties properties) {
+        this(properties, Optional.empty());
+    }
+
+    @Autowired
+    StorageBudget(StorageProperties properties, Optional<ShareObjects> objects) {
         this.root = Path.of(properties.root());
         this.shareLimit = properties.shareTotalBytes();
         this.minFree = properties.minFreeBytes();
         this.exchangeLimit = properties.maxFileBytes();
+        this.remote = objects.isPresent();
         try {
             Path shares = Files.createDirectories(root.resolve("share"));
             try (var entries = Files.list(shares)) {
@@ -44,6 +53,10 @@ public class StorageBudget {
                     shareUsed += bytes;
                 }
             }
+            objects.ifPresent(s3 -> s3.existingBytes().forEach((key, bytes) -> {
+                exchangeBytes.merge(key, bytes, Long::sum);
+                shareUsed += bytes;
+            }));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -61,7 +74,7 @@ public class StorageBudget {
                 || bytes > shareLimit - shareUsed - reserved) {
             throw new StorageFullException();
         }
-        requireDiskRoom(reserved + bytes);
+        requireDiskRoom(remote ? 0 : reserved + bytes);
         reserved += bytes;
         exchangeBytes.merge(key, bytes, Long::sum);
         activeUploads++;

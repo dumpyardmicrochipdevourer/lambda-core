@@ -14,10 +14,13 @@ import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import org.springframework.beans.factory.annotation.Autowired;
+import software.amazon.awssdk.core.exception.SdkException;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -30,16 +33,29 @@ public class ShareStorage {
 
     private final Path root;
     private final StorageBudget budget;
+    private final Optional<ShareObjects> objects;
 
     private final Counter uploaded;
 
     public ShareStorage(StorageProperties properties, StorageBudget budget, MeterRegistry registry) {
+        this(properties, budget, registry, Optional.empty());
+    }
+
+    @Autowired
+    ShareStorage(StorageProperties properties, StorageBudget budget, MeterRegistry registry,
+            Optional<ShareObjects> objects) {
         this.root = Path.of(properties.root()).resolve("share");
         this.budget = budget;
+        this.objects = objects;
         this.uploaded = Counter.builder("lambda.uploaded").baseUnit("bytes").tag("kind", "share").register(registry);
     }
 
     public long write(UUID shareId, UUID fileId, InputStream body, long limit, Instant deadline) throws IOException {
+        if (objects.isPresent()) {
+            long written = objects.get().write(shareId, fileId, body, limit, deadline);
+            uploaded.increment(written);
+            return written;
+        }
         Path target = locate(shareId, fileId);
         Files.createDirectories(target.getParent());
         long total = 0;
@@ -70,10 +86,45 @@ public class ShareStorage {
 
     public void deleteFile(UUID shareId, UUID fileId) throws IOException {
         Files.deleteIfExists(locate(shareId, fileId));
+        if (objects.isPresent()) {
+            try {
+                objects.get().delete(shareId, fileId);
+            } catch (SdkException e) {
+                throw new IOException("не удалось удалить файл из S3", e);
+            }
+        }
     }
 
     public Path locate(UUID shareId, UUID fileId) {
         return root.resolve(shareId.toString()).resolve(fileId.toString());
+    }
+
+    public void copy(UUID shareId, UUID fileId, long start, long length, OutputStream out) throws IOException {
+        if (length == 0) {
+            return;
+        }
+        Path local = locate(shareId, fileId);
+        if (objects.isPresent() && !Files.exists(local)) {
+            String range = "bytes=" + start + "-" + (start + length - 1);
+            try (InputStream in = objects.get().open(shareId, fileId, range)) {
+                in.transferTo(out);
+            } catch (SdkException e) {
+                throw new IOException("не удалось скачать файл из S3", e);
+            }
+        } else {
+            try (InputStream in = Files.newInputStream(local)) {
+                in.skipNBytes(start);
+                byte[] buffer = new byte[BUFFER_SIZE];
+                for (long remaining = length; remaining > 0;) {
+                    int count = in.read(buffer, 0, (int) Math.min(remaining, buffer.length));
+                    if (count < 0) {
+                        throw new IOException("файл короче ожидаемого");
+                    }
+                    out.write(buffer, 0, count);
+                    remaining -= count;
+                }
+            }
+        }
     }
 
     public void writeArchive(UUID shareId, List<ShareFile> files, OutputStream out) throws IOException {
@@ -84,7 +135,7 @@ public class ShareStorage {
                     continue;
                 }
                 zip.putNextEntry(new ZipEntry(file.getName()));
-                Files.copy(locate(shareId, file.getId()), zip);
+                copy(shareId, file.getId(), 0, file.getSizeBytes(), zip);
                 zip.closeEntry();
             }
         }
@@ -97,6 +148,13 @@ public class ShareStorage {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
                     Files.deleteIfExists(path);
                 }
+            }
+        }
+        if (objects.isPresent()) {
+            try {
+                objects.get().deleteShare(shareId);
+            } catch (SdkException e) {
+                throw new IOException("не удалось удалить обмен из S3", e);
             }
         }
         budget.forgetShare(shareId);

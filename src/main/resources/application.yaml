@@ -31,14 +31,15 @@ lambda.storage:
   root: ${LAMBDA_STORAGE_ROOT:./data}
   # 2 GiB per exchange
   max-file-bytes: ${LAMBDA_MAX_FILE_BYTES:2147483648}
-  # 5 GB per account
-  quota-default-bytes: ${LAMBDA_QUOTA_DEFAULT_BYTES:5000000000}
-  # 20 GB across all exchanges, including in-flight uploads
-  share-total-bytes: ${LAMBDA_SHARE_TOTAL_BYTES:20000000000}
+  # 30 GB across all exchanges, including in-flight uploads
+  share-total-bytes: ${LAMBDA_SHARE_TOTAL_BYTES:30000000000}
+  s3:
+    enabled: ${LAMBDA_S3_ENABLED:false}
+    endpoint: ${LAMBDA_S3_ENDPOINT:}
+    region: ${LAMBDA_S3_REGION:us-east-1}
+    bucket: ${LAMBDA_S3_BUCKET:}
   # uploads stop when the disk has less than this left, 1gb
   min-free-bytes: ${LAMBDA_MIN_FREE_BYTES:1073741824}
-  # maintenance switch for /api/files; false returns 503 on every personal-storage call
-  user-files-enabled: ${LAMBDA_USER_FILES_ENABLED:true}
 
 logging.level:
   com.microchip.lambda_core: INFO

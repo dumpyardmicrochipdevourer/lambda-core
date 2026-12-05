@@ -23,22 +23,24 @@ public class SecurityConfig {
 
     @Bean
     SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
-        // a plain <a href> download can't carry a header, so GET may pass the token in ?access_token=
-        DefaultBearerTokenResolver tokenResolver = new DefaultBearerTokenResolver();
-        tokenResolver.setAllowUriQueryParameter(true);
-
+        DefaultBearerTokenResolver bearer = new DefaultBearerTokenResolver();
         return http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(e -> e.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 .oauth2ResourceServer(o -> o
-                        .bearerTokenResolver(tokenResolver)
+                        .bearerTokenResolver(request -> {
+                            String path = request.getRequestURI().substring(request.getContextPath().length());
+                            boolean inbox = (path.equals("/api/feedback") && !request.getMethod().equals("POST"))
+                                    || path.startsWith("/api/feedback/");
+                            return inbox ? bearer.resolve(request) : null;
+                        })
                         .jwt(j -> j.jwtAuthenticationConverter(jwtAuthenticationConverter())))
                 .authorizeHttpRequests(a -> a
                         .requestMatchers("/actuator/health/**", "/actuator/prometheus", "/api/share/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/feedback").permitAll()
                         .requestMatchers("/api/feedback/**").hasRole("ADMIN")
-                        .anyRequest().authenticated())
+                        .anyRequest().denyAll())
                 .build();
     }
 

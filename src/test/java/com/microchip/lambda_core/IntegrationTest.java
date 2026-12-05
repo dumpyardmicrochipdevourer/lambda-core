@@ -60,7 +60,6 @@ public abstract class IntegrationTest {
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("lambda.storage.root", Files.createTempDirectory("lambda-core-test")::toString);
-        registry.add("lambda.storage.quota-default-bytes", () -> "1000");
         registry.add("lambda.storage.max-file-bytes", () -> "500");
         registry.add("lambda.auth.issuer", () -> ISSUER);
         registry.add("lambda.auth.jwks-uri",
